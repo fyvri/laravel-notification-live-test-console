@@ -1,0 +1,977 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notification Live Test Console</title>
+    <style>
+        /* Real end-to-end test console: logs in, connects Laravel Echo to Reverb,
+         fires the real POST Notification, and receives the broadcast live.
+         Loads laravel-echo + pusher-js from a CDN (needs internet). Config persists
+         in localStorage. This is a DEV tool — keep it out of production builds. */
+        :root {
+            --bg: #f6f7f9;
+            --card: #fff;
+            --ink: #1b1f24;
+            --muted: #5b6572;
+            --line: #e3e7ec;
+            --accent: #2f6df6;
+            --unread: #2f6df6;
+            --code-bg: #0f1622;
+            --code-ink: #d6e2ff;
+            --ok: #1f9d55;
+            --danger: #dc2626;
+            --warn: #b45309;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #0c0f14;
+                --card: #151a21;
+                --ink: #e8ecf1;
+                --muted: #93a0b0;
+                --line: #263039;
+                --accent: #5b8cff;
+                --code-bg: #0a0f18;
+                --code-ink: #c7d6f5;
+                --ok: #4ade80;
+                --danger: #f87171;
+                --warn: #fbbf24;
+            }
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--ink);
+            padding: 20px 16px 60px;
+        }
+
+        .wrap {
+            max-width: 1600px;
+            margin: 0 auto;
+        }
+
+        h1 {
+            font-size: 21px;
+            margin: 0 0 2px;
+        }
+
+        .sub {
+            color: var(--muted);
+            margin: 0 0 16px;
+        }
+
+        code {
+            font-family: ui-monospace, Menlo, monospace;
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 5px;
+            padding: 1px 5px;
+        }
+
+        .cols {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 16px;
+            align-items: start;
+        }
+
+        @media (max-width: 1200px) {
+            .cols {
+                grid-template-columns: 1fr 1fr;
+            }
+        }
+
+        @media (max-width: 720px) {
+            .cols {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .panel {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            margin-bottom: 16px;
+            overflow: hidden;
+        }
+
+        .panel>header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 11px 14px;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .panel>header h2 {
+            font-size: 14px;
+            margin: 0;
+        }
+
+        .pad {
+            padding: 14px;
+        }
+
+        label {
+            display: block;
+            font-size: 12px;
+            color: var(--muted);
+            margin: 8px 0 3px;
+        }
+
+        .pad>label:first-child {
+            margin-top: 0;
+        }
+
+        input,
+        select,
+        textarea {
+            width: 100%;
+            padding: 8px 10px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: var(--bg);
+            color: var(--ink);
+            font-size: 13px;
+        }
+
+        textarea {
+            font-family: ui-monospace, Menlo, monospace;
+            resize: vertical;
+            min-height: 62px;
+        }
+
+        input:disabled,
+        select:disabled,
+        textarea:disabled {
+            opacity: .55;
+            cursor: not-allowed;
+        }
+
+        .grid2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+
+        .grid3 {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 10px;
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            border: 1px solid var(--line);
+            background: var(--bg);
+            color: var(--ink);
+            border-radius: 9px;
+            padding: 9px 13px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            position: relative;
+        }
+
+        .btn.primary {
+            background: var(--accent);
+            color: #fff;
+            border-color: var(--accent);
+        }
+
+        .btn.block {
+            width: 100%;
+            margin-top: 10px;
+        }
+
+        .btn:disabled {
+            opacity: .5;
+            cursor: default;
+        }
+
+        @keyframes _spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        .btn.loading,
+        .btn-sm.loading {
+            pointer-events: none;
+            color: transparent !important;
+        }
+
+        .btn.loading::after,
+        .btn-sm.loading::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            margin: auto;
+            width: 13px;
+            height: 13px;
+            border-radius: 50%;
+            border: 2px solid var(--muted);
+            border-top-color: var(--ink);
+            animation: _spin .6s linear infinite;
+        }
+
+        .btn.primary.loading::after {
+            border-color: rgba(255, 255, 255, .35);
+            border-top-color: #fff;
+        }
+
+        .row {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+
+        .hint {
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .pill {
+            font-size: 12px;
+            padding: 2px 9px;
+            border-radius: 999px;
+            border: 1px solid var(--line);
+        }
+
+        .pill.on {
+            background: color-mix(in srgb, var(--ok) 18%, transparent);
+            color: var(--ok);
+            border-color: transparent;
+        }
+
+        .pill.off {
+            background: color-mix(in srgb, var(--danger) 18%, transparent);
+            color: var(--danger);
+            border-color: transparent;
+        }
+
+        .pill.wait {
+            background: color-mix(in srgb, var(--warn) 18%, transparent);
+            color: var(--warn);
+            border-color: transparent;
+        }
+
+        ul.nlist {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            max-height: 340px;
+            overflow: auto;
+        }
+
+        ul.nlist li {
+            display: flex;
+            gap: 9px;
+            padding: 11px 14px;
+            border-bottom: 1px solid var(--line);
+            align-items: flex-start;
+        }
+
+        ul.nlist li:last-child {
+            border-bottom: 0;
+        }
+
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            margin-top: 6px;
+            flex: 0 0 auto;
+            background: var(--unread);
+        }
+
+        li.read .dot {
+            background: transparent;
+            border: 1px solid var(--line);
+        }
+
+        .n-main {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .n-title {
+            font-weight: 700;
+            font-size: 13px;
+        }
+
+        li.read .n-title {
+            font-weight: 500;
+            color: var(--muted);
+        }
+
+        .n-body {
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .n-time {
+            color: var(--muted);
+            font-size: 11px;
+            margin-top: 2px;
+        }
+
+        .n-url {
+            font-family: ui-monospace, Menlo, monospace;
+            font-size: 11px;
+            color: var(--accent);
+            margin-top: 2px;
+            word-break: break-all;
+        }
+
+        .empty {
+            padding: 22px;
+            text-align: center;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .btn-sm {
+            font-size: 11px;
+            padding: 4px 9px;
+            border-radius: 7px;
+            border: 1px solid var(--line);
+            background: var(--bg);
+            color: var(--ink);
+            cursor: pointer;
+            position: relative;
+        }
+
+        .log {
+            margin: 0;
+            background: var(--code-bg);
+            color: var(--code-ink);
+            font-family: ui-monospace, Menlo, monospace;
+            font-size: 12px;
+            padding: 12px;
+            max-height: 320px;
+            overflow: auto;
+        }
+
+        .log .l {
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .log .ok {
+            color: #86efac;
+        }
+
+        .log .err {
+            color: #fca5a5;
+        }
+
+        .log .ev {
+            color: #fca5a5;
+            font-weight: 700;
+        }
+
+        .log .m {
+            color: #7dd3fc;
+            font-weight: 700;
+        }
+
+        .log .mut {
+            color: #64748b;
+        }
+
+        .toasts {
+            position: fixed;
+            right: 16px;
+            bottom: 16px;
+            z-index: 60;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            max-width: 340px;
+        }
+
+        .toast {
+            background: #111827;
+            color: #f9fafb;
+            border-radius: 12px;
+            padding: 12px 14px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, .3);
+            animation: s .25s ease;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            .toast {
+                background: #e8ecf1;
+                color: #0c0f14;
+            }
+        }
+
+        .toast .tt {
+            font-weight: 700;
+            font-size: 14px;
+        }
+
+        .toast .tb {
+            font-size: 13px;
+            opacity: .85;
+        }
+
+        @keyframes s {
+            from {
+                transform: translateX(30px);
+                opacity: 0
+            }
+
+            to {
+                transform: none;
+                opacity: 1
+            }
+        }
+
+        .banner {
+            background: color-mix(in srgb, var(--warn) 14%, var(--card));
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 10px 12px;
+            font-size: 12px;
+            color: var(--ink);
+            margin-bottom: 16px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="wrap">
+        <h1>Notification Live Test Console</h1>
+        <p class="sub">Login → connect Echo/Reverb → fire the real <code>/notifications/test</code> → receive it live
+            and act on it.</p>
+
+        <div class="banner">
+            Needs all three running: <code>php artisan serve --host 0.0.0.0 --port 1337</code>,
+            <code>php artisan queue:work</code>, <code>php artisan reverb:start --port 8080</code>.
+        </div>
+
+        <div class="cols">
+            <!-- COL 1: setup -->
+            <div>
+                <div class="panel">
+                    <header>
+                        <h2>1 · Config</h2>
+                        <div class="row">
+                            <span class="hint"><span id="cfgLock"></span><span id="cfgSaved"></span></span>
+                            <button class="btn-sm" id="cfgResetBtn">Reset</button>
+                        </div>
+                    </header>
+                    <div class="pad">
+                        <label>API base URL <span class="hint">(must be a seeded tenant domain)</span></label>
+                        <input id="apiBase" value="http://api.tenant-01.multitenancy.localhost:1337" />
+                        <div class="grid3">
+                            <div><label>Reverb key</label><input id="rvKey" value="local-key" /></div>
+                            <div><label>Reverb host</label><input id="rvHost" value="localhost" /></div>
+                            <div><label>Reverb port</label><input id="rvPort" value="8080" /></div>
+                        </div>
+                        <label>Reverb scheme</label>
+                        <select id="rvScheme">
+                            <option value="ws">ws (local http)</option>
+                            <option value="wss">wss (https)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <header>
+                        <h2>2 · Authenticate</h2><span class="pill off" id="authState">no token</span>
+                    </header>
+                    <div class="pad">
+                        <div class="grid2">
+                            <div><label>Email</label><input id="email" placeholder="user@example.com" /></div>
+                            <div><label>Password</label><input id="password" type="password" placeholder="••••••••" />
+                            </div>
+                        </div>
+                        <div class="row" style="margin-top:10px">
+                            <button class="btn primary" id="loginBtn">Login</button>
+                            <button class="btn" id="meBtn">Fetch /me</button>
+                            <button class="btn" id="logoutBtn">Clear</button>
+                        </div>
+                        <label style="margin-top:10px">Access token (Bearer) <span class="hint">— auto-filled after
+                                login, editable</span></label>
+                        <input id="tokenPaste" placeholder="paste access token, or Login above" />
+                        <p class="hint" id="who" style="margin-top:8px"></p>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <header>
+                        <h2>3 · Realtime</h2><span class="pill off" id="wsState">disconnected</span>
+                    </header>
+                    <div class="pad">
+                        <div class="row">
+                            <button class="btn primary" id="connectBtn">Connect Echo</button>
+                            <button class="btn" id="disconnectBtn">Disconnect</button>
+                        </div>
+                        <div class="row" style="margin-top:10px">
+                            <span class="pill off" id="pushState">push: off</span>
+                            <button class="btn" id="pushBtn">Subscribe push</button>
+                        </div>
+                        <p class="hint" id="chanLabel" style="margin-top:8px"></p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- COL 2: fire -->
+            <div>
+                <div class="panel">
+                    <header>
+                        <h2>Fire a test notification</h2>
+                    </header>
+                    <div class="pad">
+                        <label>title</label><input id="tTitle" value="[Test] Notifikasi" />
+                        <label>body</label><input id="tBody"
+                            value="Ini adalah notifikasi percobaan yang dikirimkan untuk memastikan bahwa sistem notifikasi berfungsi dengan baik dan seluruh proses pengiriman pesan dapat berjalan sebagaimana mestinya." />
+                        <label
+                            style="margin-top:12px;display:flex;gap:8px;align-items:center;cursor:pointer;user-select:none;color:var(--ink);font-size:13px">
+                            <input type="checkbox" id="tHasAction" style="width:auto" />
+                            <span>Sertakan action <span class="hint">(unchecked →
+                                    <code>action: null</code>)</span></span>
+                        </label>
+                        <div id="tActionFields" style="display:none">
+                            <div class="grid3">
+                                <div><label>module</label><input id="tModule" value="inventory" /></div>
+                                <div><label>resource</label><input id="tResource" value="product" /></div>
+                                <div><label>operation</label><input id="tOperation" value="view" /></div>
+                            </div>
+                            <label>params <span class="hint">(optional JSON — FE deep-link context)</span></label>
+                            <textarea id="tParams" rows="3">{ "id": "abcd-1234-efgh-5678-ijkl" }</textarea>
+                        </div>
+                        <button class="btn primary block" id="fireBtn">POST Notification</button>
+                        <p class="hint" style="margin-top:8px">Queued → worker broadcasts to Reverb → arrives in Inbox
+                            via
+                            Echo.</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- COL 3: inbox -->
+            <div>
+                <div class="panel">
+                    <header>
+                        <h2>Inbox <span class="hint" id="unreadLabel"></span></h2>
+                        <div class="row">
+                            <button class="btn-sm" id="refreshBtn">Reload</button>
+                            <button class="btn-sm" id="readAllBtn">Mark all read</button>
+                        </div>
+                    </header>
+                    <ul class="nlist" id="nlist">
+                        <li class="empty">Login, then Reload.</li>
+                    </ul>
+                    <div class="pad" style="text-align:center; border-top:1px solid var(--line)">
+                        <button class="btn-sm" id="loadMoreBtn">Load older ↓</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- COL 4: activity log -->
+            <div>
+                <div class="panel">
+                    <header>
+                        <h2>Activity log</h2><button class="btn-sm" id="clearLogBtn">clear</button>
+                    </header>
+                    <div class="log" id="log"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="toasts" id="toasts"></div>
+
+    <script type="module">
+        import {
+            subscribeToPush,
+            unsubscribeFromPush,
+            getPushSubscription,
+        } from "./subscribe.js";
+
+        const $ = (id) => document.getElementById(id);
+        const CFG_KEYS = ["apiBase", "rvKey", "rvHost", "rvPort", "rvScheme", "email"];
+        const CFG_DEFAULTS = { apiBase: "http://api.tenant-01.multitenancy.localhost:1337", rvKey: "local-key", rvHost: "localhost", rvPort: "8080", rvScheme: "ws" };
+        let token = null, userId = null, echo = null, nextCursor = null, connected = false;
+
+        // --- persistence ---
+        const LS = "notif-live-test";
+        function saveCfg() {
+            const c = {}; CFG_KEYS.forEach((k) => (c[k] = $(k).value));
+            c.token = token; c.userId = userId; c.deviceId = deviceId();
+            localStorage.setItem(LS, JSON.stringify(c));
+            $("cfgSaved").textContent = "saved ✓"; setTimeout(() => ($("cfgSaved").textContent = ""), 1200);
+        }
+        function loadCfg() {
+            const c = JSON.parse(localStorage.getItem(LS) || "{}");
+            CFG_KEYS.forEach((k) => { if (c[k] != null) $(k).value = c[k]; });
+            if (c.token) { token = c.token; }
+            if (c.userId) { userId = c.userId; }
+            reflectAuth();
+        }
+        function resetCfg() {
+            if (connected) disconnect();   // config is about to change; drop the live socket
+            Object.entries(CFG_DEFAULTS).forEach(([k, v]) => ($(k).value = v));
+            saveCfg();
+        }
+        function deviceId() {
+            let d = localStorage.getItem(LS + ":device");
+            if (!d) { d = "live-test-" + Math.random().toString(36).slice(2); localStorage.setItem(LS + ":device", d); }
+            return d;
+        }
+
+        // --- logging ---
+        function log(kind, msg) {
+            const el = document.createElement("div"); el.className = "l";
+            const cls = { req: "m", ok: "ok", err: "err", ev: "ev", mut: "mut" }[kind] || "mut";
+            el.innerHTML = `<span class="${cls}">${msg}</span>`;
+            $("log").prepend(el);
+            console.log("[notif]", msg.replace(/<[^>]+>/g, ""));
+        }
+        function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+        // Spinner selama async berjalan; tombol kembali normal apa pun hasilnya.
+        async function withLoading(btnId, fn) {
+            const btn = $(btnId);
+            btn.classList.add("loading");
+            try { await fn(); } finally { btn.classList.remove("loading"); }
+        }
+
+        // --- fetch wrapper ---
+        async function api(method, path, body) {
+            const base = $("apiBase").value.replace(/\/$/, "");
+            const url = base + path;
+            const headers = { Accept: "application/json" };
+            if (body) headers["Content-Type"] = "application/json";
+            if (token) headers.Authorization = "Bearer " + token;
+            log("req", `${method} ${esc(path)}`);
+            let res, json;
+            try {
+                res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+                json = await res.json().catch(() => null);
+            } catch (e) {
+                log("err", `✗ network error: ${esc(e.message)} — CORS? wrong host? server down?`);
+                throw e;
+            }
+            const m = json?.meta;
+            if (res.ok) log("ok", `→ ${res.status} ${esc(m?.message || "")}`);
+            else log("err", `→ ${res.status} ${esc(m?.message || "")} ${esc(JSON.stringify(m?.errors || {}))}`);
+            return { res, json };
+        }
+
+        // --- auth ---
+        function reflectAuth() {
+            $("authState").textContent = token ? "token ✓" : "no token";
+            $("authState").className = "pill " + (token ? "on" : "off");
+            $("tokenPaste").value = token || ""; // keep the token visible/editable like the other fields
+            if (userId) $("who").textContent = `userId: ${userId}`;
+            refreshUi();
+        }
+
+        // Lock inputs/buttons that no longer make sense in the current state:
+        // config freezes once the socket is up, auth fields freeze once logged in.
+        function refreshUi() {
+            const authed = !!token;
+            ["apiBase", "rvKey", "rvHost", "rvPort", "rvScheme"].forEach((k) => ($(k).disabled = connected));
+            $("cfgLock").textContent = connected ? "🔒 locked while connected · " : "";
+            ["email", "password", "tokenPaste"].forEach((k) => ($(k).disabled = authed));
+            $("loginBtn").disabled = authed;
+            $("meBtn").disabled = !authed;
+            $("logoutBtn").disabled = !authed;
+            $("connectBtn").disabled = !authed || connected;
+            $("disconnectBtn").disabled = !connected;
+            ["tTitle", "tBody", "tHasAction", "fireBtn"].forEach((k) => ($(k).disabled = !authed));
+            $("refreshBtn").disabled = !authed;
+            $("readAllBtn").disabled = !authed;
+            $("pushBtn").disabled = !authed;
+            renderCounts();
+        }
+        async function login() {
+            const { res, json } = await api("POST", "/api/tenant/auth/login", {
+                email: $("email").value.trim(),
+                password: $("password").value,
+                device_info: { device_id: deviceId() },
+            });
+            if (!res.ok) return;
+            token = json.data.access_token.plain_text;
+            reflectAuth(); saveCfg(); await me();
+            await loadList();   // langsung tampilkan notifikasi setelah login
+            connect();          // sambungkan Echo → notifikasi baru masuk realtime tanpa reload
+        }
+        async function me() {
+            if (!token) return log("err", "no token — login first");
+            const { res, json } = await api("GET", "/api/tenant/auth/me");
+            if (!res.ok) return;
+            userId = json.data.id;
+            $("who").textContent = `${json.data.name} · ${json.data.email} · userId ${userId}`;
+            reflectAuth(); saveCfg();
+        }
+
+        // --- realtime (Echo + Reverb) ---
+        async function connect() {
+            if (!token) return log("err", "login first");
+            if (!userId) { await me(); if (!userId) return; }
+            $("wsState").textContent = "loading…"; $("wsState").className = "pill wait";
+            let Echo, Pusher;
+            try {
+                Echo = (await import("https://esm.sh/laravel-echo@1.16.1")).default;
+                Pusher = (await import("https://esm.sh/pusher-js@8.4.0")).default;
+            } catch (e) {
+                $("wsState").textContent = "cdn failed"; $("wsState").className = "pill off";
+                return log("err", "could not load laravel-echo/pusher-js from CDN (offline?). Bundle them instead.");
+            }
+            window.Pusher = Pusher;
+            const scheme = $("rvScheme").value;
+            try { echo?.disconnect(); } catch { }
+            echo = new Echo({
+                broadcaster: "reverb",
+                key: $("rvKey").value,
+                wsHost: $("rvHost").value,
+                wsPort: Number($("rvPort").value),
+                wssPort: Number($("rvPort").value),
+                forceTLS: scheme === "wss",
+                enabledTransports: ["ws", "wss"],
+                authEndpoint: $("apiBase").value.replace(/\/$/, "") + "/api/tenant/broadcasting/auth",
+                auth: { headers: { Accept: "application/json", Authorization: "Bearer " + token } },
+            });
+
+            const conn = echo.connector.pusher.connection;
+            conn.bind("state_change", (s) => {
+                $("wsState").textContent = s.current;
+                $("wsState").className = "pill " + (s.current === "connected" ? "on" : s.current === "connecting" ? "wait" : "off");
+                connected = s.current === "connected";
+                refreshUi();
+                log("mut", `ws: ${s.previous} → ${s.current}`);
+            });
+            conn.bind("error", (e) => log("err", `ws error: ${esc(JSON.stringify(e))}`));
+
+            const channel = `tenant.users.${userId}`;
+            $("chanLabel").textContent = "channel: " + channel;
+            log("mut", "subscribing " + esc(channel));
+            echo.private(channel)
+                .notification((n) => {
+                    log("ev", `◆ notification received · id ${esc(String(n.id).slice(0, 8))}… type ${esc((n.type || "").split("\\").pop())}`);
+                    toast(n.title, n.body, n.action);
+                    prependReceived(n);
+                    setCounts(total + 1, unread + 1);
+                })
+                .error((err) => log("err", `channel auth failed: ${esc(JSON.stringify(err))} — /api/tenant/broadcasting/auth rejected`));
+
+            // No auto-subscribe here: the permission dialog must be a direct
+            // response to the "Subscribe push" button, never a side effect of
+            // connecting. Only reflect whatever subscription already exists.
+            refreshPushUi();
+        }
+        function disconnect() {
+            try { echo?.disconnect(); } catch { }
+            echo = null; connected = false; $("wsState").textContent = "disconnected"; $("wsState").className = "pill off";
+            $("chanLabel").textContent = "";
+            refreshUi();
+        }
+
+        // --- fire ---
+        async function fire() {
+            let action = null;   // default: notifikasi tanpa action — path yang juga harus tercakup
+            if ($("tHasAction").checked) {
+                let params = {};
+                const raw = $("tParams").value.trim();
+                if (raw) {
+                    try { params = JSON.parse(raw); }
+                    catch { return log("err", "params harus JSON valid"); }
+                }
+                action = {
+                    module: $("tModule").value.trim() || null,
+                    resource: $("tResource").value.trim() || null,
+                    operation: $("tOperation").value.trim() || null,
+                    params,
+                };
+            }
+            await api("POST", "/api/tenant/auth/notifications/test", {
+                title: $("tTitle").value.trim(),
+                body: $("tBody").value.trim(),
+                action,
+            });
+        }
+
+        function toggleActionFields() {
+            const on = $("tHasAction").checked;
+            $("tActionFields").style.display = on ? "" : "none";
+            ["tModule", "tResource", "tOperation", "tParams"].forEach((k) => ($(k).disabled = !on));
+        }
+
+        // --- inbox (real API) ---
+        let total = 0, unread = 0;
+        function renderCounts() { $("unreadLabel").textContent = token ? `· ${total} total · ${unread} unread` : ""; }
+        function setCounts(t, u) { total = t; unread = u; renderCounts(); }
+
+        async function loadList(cursor) {
+            if (!token) return log("err", "login first");
+            const q = cursor ? `?cursor=${encodeURIComponent(cursor)}&limit=10` : "?limit=10";
+            const { res, json } = await api("GET", "/api/tenant/auth/notifications/cursor" + q);
+            if (!res.ok) return;
+            const { items, pagination } = json.data;
+            nextCursor = pagination.next_cursor;
+            $("loadMoreBtn").disabled = !nextCursor;
+            $("loadMoreBtn").textContent = nextCursor ? "Load older ↓" : "No more";
+            if (!cursor) $("nlist").innerHTML = "";
+            if (!cursor && !items.length) { $("nlist").innerHTML = `<li class="empty">No notifications.</li>`; }
+            items.forEach((it) => renderRow(it.id, it.data, !!it.read_at, it.created_at));
+            if (!cursor) await loadCounts();
+        }
+        async function loadCounts() {
+            const { res, json } = await api("GET", "/api/tenant/auth/notifications");
+            if (res.ok) setCounts(json.data.total, json.data.unread_total);
+        }
+        function fmtTime(ts) {
+            if (!ts) return "just now";
+            const d = new Date(ts);
+            if (isNaN(d.getTime())) return ts;
+            return d.toLocaleString([], { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+        }
+        // action { module, resource, operation, params } → URL the FE would open.
+        // a real FE swaps this for its own route table — the backend deliberately
+        // never ships URLs, only this semantic hint.
+        function actionToUrl(action) {
+            if (!action || !action.module || !action.resource) return null;
+            const base = `/${action.module}/${action.resource}`;
+            const id = action.params?.id;
+            switch (action.operation) {
+                case "view": return id ? `${base}/${id}` : base;
+                case "edit": return id ? `${base}/${id}/edit` : base;
+                case "create": return `${base}/create`;
+                default: return base; // list/index & unknown ops → collection page
+            }
+        }
+        function rowHtml(title, body, timeText, url, withReadBtn) {
+            return `<span class="dot"></span><div class="n-main"><div class="n-title">${esc(title)}</div>` +
+                `<div class="n-body">${esc(body)}</div><div class="n-time">${esc(timeText)}</div>` +
+                (url ? `<div class="n-url">${esc(url)}</div>` : "") + `</div>` +
+                (withReadBtn ? `<button class="btn-sm" data-act="read">Mark read</button>` : "");
+        }
+        function wireRow(li, id, url) {
+            li.querySelector("[data-act=read]")?.addEventListener("click", (e) => { e.stopPropagation(); markRead(id, li); });
+            if (url) {
+                const link = li.querySelector(".n-url");
+                link.style.cursor = "pointer";
+                link.addEventListener("click", () => log("ev", `↗ would navigate: ${esc(url)}`));
+            }
+        }
+        function renderRow(id, data, read, ts) {
+            if ($("nlist").querySelector(".empty")) $("nlist").innerHTML = "";
+            const li = document.createElement("li");
+            li.className = read ? "read" : "";
+            li.dataset.id = id;
+            const url = actionToUrl(data.action);
+            li.innerHTML = rowHtml(data.title, data.body, fmtTime(ts), url, !read);
+            wireRow(li, id, url);
+            $("nlist").append(li);
+        }
+        function prependReceived(n) {
+            if ($("nlist").querySelector(".empty")) $("nlist").innerHTML = "";
+            const li = document.createElement("li");
+            li.dataset.id = n.id;
+            const url = actionToUrl(n.action);
+            li.innerHTML = rowHtml(n.title, n.body, "just now", url, true);
+            wireRow(li, n.id, url);
+            $("nlist").prepend(li);
+        }
+        async function markRead(id, li) {
+            const btn = li.querySelector("[data-act=read]");
+            btn?.classList.add("loading");
+            const { res } = await api("PATCH", `/api/tenant/auth/notifications/${id}/read`);
+            if (!res.ok) { btn?.classList.remove("loading"); return; }
+            li.classList.add("read");
+            btn?.remove();
+            setCounts(total, Math.max(0, unread - 1));
+        }
+        async function markAll() {
+            const { res } = await api("PATCH", "/api/tenant/auth/notifications/bulk");
+            if (!res.ok) return;
+            $("nlist").querySelectorAll("li").forEach((li) => { li.classList.add("read"); li.querySelector("[data-act=read]")?.remove(); });
+            setCounts(total, 0);
+        }
+
+        // --- toast ---
+        function toast(title, body, action) {
+            const t = document.createElement("div"); t.className = "toast";
+            t.innerHTML = `<div class="tt">${esc(title)}</div><div class="tb">${esc(body)}</div>`;
+            const url = actionToUrl(action);
+            if (url) t.addEventListener("click", () => log("ev", `↗ would navigate: ${esc(url)}`));
+            $("toasts").append(t); setTimeout(() => t.remove(), 5000);
+        }
+
+        // --- push subscribe/unsubscribe toggle ---
+        async function refreshPushUi() {
+            const sub = await getPushSubscription().catch(() => null);
+            $("pushState").textContent = sub ? "push: on" : "push: off";
+            $("pushState").className = "pill " + (sub ? "on" : "off");
+            $("pushBtn").textContent = sub ? "Unsubscribe" : "Subscribe";
+            $("pushBtn").disabled = !token;
+        }
+        async function togglePush() {
+            if (!token) return log("err", "login first");
+            $("pushBtn").disabled = true;
+            try {
+                if (await getPushSubscription()) {
+                    await unsubscribeFromPush($("apiBase").value, token);
+                    log("ok", "Push unsubscribed");
+                } else {
+                    await subscribeToPush($("apiBase").value, token);
+                    log("ok", "Push subscribed");
+                }
+            } catch (e) {
+                log("err", esc(e.message));
+            }
+            refreshPushUi();
+        }
+
+        // --- wire up ---
+        $("loginBtn").addEventListener("click", () => withLoading("loginBtn", login).catch(() => { }));
+        $("meBtn").addEventListener("click", () => withLoading("meBtn", me).catch(() => { }));
+        $("logoutBtn").addEventListener("click", () => { token = null; userId = null; localStorage.removeItem(LS); disconnect(); reflectAuth(); refreshPushUi(); $("who").textContent = ""; });
+        $("tokenPaste").addEventListener("change", (e) => { token = e.target.value.trim().replace(/^Bearer\s+/i, "") || null; reflectAuth(); saveCfg(); if (token) { loadList().catch(() => { }); connect().catch(() => { }); } });
+        $("connectBtn").addEventListener("click", () => withLoading("connectBtn", connect).catch((e) => log("err", esc(e.message))));
+        $("disconnectBtn").addEventListener("click", disconnect);
+        $("fireBtn").addEventListener("click", () => withLoading("fireBtn", fire).catch(() => { }));
+        $("refreshBtn").addEventListener("click", () => withLoading("refreshBtn", () => loadList()).catch(() => { }));
+        $("loadMoreBtn").addEventListener("click", () => withLoading("loadMoreBtn", () => loadList(nextCursor)).catch(() => { }));
+        $("readAllBtn").addEventListener("click", () => withLoading("readAllBtn", markAll).catch(() => { }));
+        $("clearLogBtn").addEventListener("click", () => ($("log").innerHTML = ""));
+        $("cfgResetBtn").addEventListener("click", resetCfg);
+        $("pushBtn").addEventListener("click", () => withLoading("pushBtn", togglePush));
+        $("tHasAction").addEventListener("change", toggleActionFields);
+        CFG_KEYS.forEach((k) => $(k).addEventListener("change", saveCfg));
+
+        // Push notification clicked (OS-level) → sw.js posts the routing hint back;
+        // resolve it through the same action → URL mapper the inbox uses.
+        navigator.serviceWorker?.addEventListener("message", (e) => {
+            if (e.data?.type !== "notification-click") return;
+            const url = actionToUrl(e.data.data?.action);
+            log("ev", `◆ push clicked → ${esc(url ?? "(no action)")}`);
+        });
+
+        loadCfg();
+        toggleActionFields();
+        refreshPushUi();
+        if (token) { loadList().catch(() => { }); connect().catch(() => { }); }   // sudah login → langsung Realtime
+        log("mut", "ready — fill config, login, connect, fire.");
+    </script>
+</body>
+
+</html>
