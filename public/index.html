@@ -5,6 +5,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Notification Live Test Console</title>
+    <link rel="icon" href="./favicon.ico" />
     <style>
         /* Real end-to-end test console: logs in, connects Laravel Echo to Reverb,
          fires the real POST Notification, and receives the broadcast live.
@@ -161,6 +162,14 @@
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 10px;
+        }
+
+        .avatar {
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
+            object-fit: cover;
+            border: 1px solid var(--line);
         }
 
         .grid3 {
@@ -494,23 +503,39 @@
 
                 <div class="panel">
                     <header>
-                        <h2>2 · Authenticate</h2><span class="pill off" id="authState">no token</span>
+                        <h2>2 · Authenticate</h2>
+                        <div class="row">
+                            <span class="pill off" id="authState">no token</span>
+                            <button class="btn-sm" id="logoutBtn">Logout</button>
+                        </div>
                     </header>
                     <div class="pad">
-                        <div class="grid2">
-                            <div><label>Email</label><input id="email" placeholder="user@example.com" /></div>
-                            <div><label>Password</label><input id="password" type="password" placeholder="••••••••" />
+                        <div id="authForm">
+                            <div class="grid2">
+                                <div><label>Email</label><input id="email" placeholder="user@example.com" /></div>
+                                <div><label>Password</label><input id="password" type="password"
+                                        placeholder="••••••••" /></div>
+                            </div>
+                            <div class="row" style="margin-top:10px">
+                                <button class="btn primary" id="loginBtn">Login</button>
                             </div>
                         </div>
-                        <div class="row" style="margin-top:10px">
-                            <button class="btn primary" id="loginBtn">Login</button>
-                            <button class="btn" id="meBtn">Fetch /me</button>
-                            <button class="btn" id="logoutBtn">Clear</button>
+                        <div id="profile" hidden>
+                            <div class="row">
+                                <img class="avatar" id="pfAvatar" alt="" hidden />
+                                <div>
+                                    <div id="pfName" style="font-weight:600"></div>
+                                    <div class="hint" id="pfEmail"></div>
+                                </div>
+                            </div>
+                            <label style="margin-top:12px">User ID <span class="hint">— channel:
+                                    tenant.users.{id}</span></label>
+                            <div class="hint" id="pfUserId"></div>
+                            <label style="margin-top:10px">Roles</label>
+                            <div class="row" id="pfRoles"></div>
+                            <label style="margin-top:10px">Stores</label>
+                            <div class="row" id="pfStores"></div>
                         </div>
-                        <label style="margin-top:10px">Access token (Bearer) <span class="hint">— auto-filled after
-                                login, editable</span></label>
-                        <input id="tokenPaste" placeholder="paste access token, or Login above" />
-                        <p class="hint" id="who" style="margin-top:8px"></p>
                     </div>
                 </div>
 
@@ -608,31 +633,46 @@
         const $ = (id) => document.getElementById(id);
         const CFG_KEYS = ["apiBase", "rvKey", "rvHost", "rvPort", "rvScheme", "email"];
         const CFG_DEFAULTS = { apiBase: "http://api.tenant-01.multitenancy.localhost:1337", rvKey: "local-key", rvHost: "localhost", rvPort: "8080", rvScheme: "ws" };
-        let token = null, userId = null, echo = null, nextCursor = null, connected = false;
+        const REFRESH_PATH = "/api/tenant/auth/refresh-token";
+        let token = null, refreshToken = null, profile = null, userId = null, echo = null, nextCursor = null, connected = false;
+        let refreshing = null;   // single-flight guard untuk refreshTokens()
 
         // --- persistence ---
+        // Config dipisah dari sesi: LS milik demo ini sendiri, AUTH_LS dipakai bersama demo
+        // activity-log supaya sekali login berlaku untuk keduanya (selama origin-nya sama).
         const LS = "notif-live-test";
+        const AUTH_LS = "retail-demo-auth";
         function saveCfg() {
             const c = {}; CFG_KEYS.forEach((k) => (c[k] = $(k).value));
-            c.token = token; c.userId = userId; c.deviceId = deviceId();
             localStorage.setItem(LS, JSON.stringify(c));
             $("cfgSaved").textContent = "saved ✓"; setTimeout(() => ($("cfgSaved").textContent = ""), 1200);
         }
         function loadCfg() {
             const c = JSON.parse(localStorage.getItem(LS) || "{}");
             CFG_KEYS.forEach((k) => { if (c[k] != null) $(k).value = c[k]; });
-            if (c.token) { token = c.token; }
-            if (c.userId) { userId = c.userId; }
-            reflectAuth();
+            adoptAuth(loadAuth());
+        }
+        function saveAuth() {
+            localStorage.setItem(AUTH_LS, JSON.stringify({ token, refreshToken, profile, userId }));
+        }
+        function loadAuth() { return JSON.parse(localStorage.getItem(AUTH_LS) || "{}"); }
+        // Memasang sesi dari storage — dipakai saat start dan saat tab/demo lain mengubahnya.
+        // Socket yang sudah hidup ikut di-prime supaya tidak memakai bearer lama.
+        function adoptAuth(a) {
+            token = a.token ?? null; refreshToken = a.refreshToken ?? null;
+            profile = a.profile ?? null; userId = a.userId ?? null;
+            primeSocketAuth(); reflectAuth();
         }
         function resetCfg() {
             if (connected) disconnect();   // config is about to change; drop the live socket
             Object.entries(CFG_DEFAULTS).forEach(([k, v]) => ($(k).value = v));
             saveCfg();
         }
+        // Device id ikut dibagi: rantai refresh token terikat ke device, jadi kedua demo harus
+        // memakai identitas yang sama supaya rotasi salah satunya tidak membatalkan yang lain.
         function deviceId() {
-            let d = localStorage.getItem(LS + ":device");
-            if (!d) { d = "live-test-" + Math.random().toString(36).slice(2); localStorage.setItem(LS + ":device", d); }
+            let d = localStorage.getItem(AUTH_LS + ":device");
+            if (!d) { d = "retail-demo-" + Math.random().toString(36).slice(2); localStorage.setItem(AUTH_LS + ":device", d); }
             return d;
         }
 
@@ -672,16 +712,94 @@
             const m = json?.meta;
             if (res.ok) log("ok", `→ ${res.status} ${esc(m?.message || "")}`);
             else log("err", `→ ${res.status} ${esc(m?.message || "")} ${esc(JSON.stringify(m?.errors || {}))}`);
+            // Access token mati setelah 60 menit; tukar dengan refresh token lalu ulangi sekali.
+            // Guard REFRESH_PATH mencegah rekursi, dan percobaan kedua sudah memakai token baru
+            // sehingga tidak bisa 401 lagi karena sebab yang sama.
+            if (res.status === 401 && refreshToken && path !== REFRESH_PATH) {
+                if (await refreshTokens()) return api(method, path, body);
+            }
             return { res, json };
         }
 
         // --- auth ---
+        // Login dan refresh mengembalikan amplop yang sama, jadi satu helper untuk keduanya.
+        function setTokens(data) {
+            token = data.access_token.plain_text;
+            refreshToken = data.refresh_token.plain_text;
+        }
+
+        // Rotasi di server bersifat single-use dan destruktif: dua refresh paralel akan mencabut
+        // device beserta seluruh tokennya (dan push subscription-nya). Semua pemanggil karena itu
+        // menunggu satu promise sama.
+        function refreshTokens() {
+            // Flag dibersihkan lewat .finally() di LUAR promise, bukan try/finally di dalamnya:
+            // jalur adopt di bawah tidak punya await sama sekali, jadi body-nya selesai sinkron
+            // sebelum `refreshing ??=` sempat menetapkan nilai — finally internal akan menghapus
+            // flag terlalu awal dan menyisakan promise basi yang membuat 401 berikutnya berputar.
+            return (refreshing ??= doRefresh().finally(() => { refreshing = null; }));
+        }
+
+        async function doRefresh() {
+            // Demo/tab lain mungkin sudah merotasi lebih dulu. Refresh token bersifat single-use:
+            // memakai yang sudah hangus dianggap pencurian dan mencabut device beserta push
+            // subscription-nya.
+            const stored = loadAuth();
+            if (stored.refreshToken && stored.refreshToken !== refreshToken) {
+                adoptAuth(stored);
+                log("mut", "token sudah diperbarui tab lain");
+                return true;
+            }
+            log("mut", "token kedaluwarsa → refreshing…");
+            const { res, json } = await api("POST", REFRESH_PATH, { refresh_token: refreshToken });
+            if (!res.ok) { clearAuth(); return false; }   // 422 → refresh token mati, sesi habis
+            setTokens(json.data); reflectAuth(); saveAuth();
+            primeSocketAuth();
+            return true;
+        }
+
+        // Echo menyalin bearer sekali saat connect, jadi socket yang sudah hidup akan memakai token
+        // mati saat re-subscribe berikutnya.
+        // ponytail: mutasi config Pusher yang hidup, bukan membangun ulang Echo. Ceiling: kalau
+        // pusher-js berhenti membaca config.auth saat authorize, ganti dengan opsi `authorizer`.
+        function primeSocketAuth() {
+            const auth = echo?.connector?.pusher?.config?.auth;
+            if (auth) auth.headers.Authorization = "Bearer " + token;
+        }
+
+        // Dipakai tombol Clear dan kegagalan refresh — satu jalur, supaya keduanya tidak menyisakan
+        // token separuh terhapus.
+        function clearAuth() {
+            token = null; refreshToken = null; profile = null; userId = null;
+            localStorage.removeItem(AUTH_LS);   // config demo ini sengaja dibiarkan utuh
+            disconnect(); reflectAuth(); refreshPushUi();
+        }
+
+        // Kartu Authenticate punya dua wajah: form login, atau profil akun yang sedang masuk.
+        // Profil butuh /me, jadi token saja belum cukup untuk menampilkannya.
         function reflectAuth() {
             $("authState").textContent = token ? "token ✓" : "no token";
             $("authState").className = "pill " + (token ? "on" : "off");
-            $("tokenPaste").value = token || ""; // keep the token visible/editable like the other fields
-            if (userId) $("who").textContent = `userId: ${userId}`;
+            const identified = !!token && !!profile;
+            $("authForm").hidden = identified;
+            $("profile").hidden = !identified;
+            if (identified) renderProfile();
             refreshUi();
+        }
+
+        function renderProfile() {
+            const avatar = profile.avatar_file?.url;
+            $("pfAvatar").hidden = !avatar;
+            if (avatar) $("pfAvatar").src = avatar;
+            $("pfName").textContent = profile.name ?? "";
+            $("pfEmail").textContent = profile.email ?? "";
+            $("pfUserId").textContent = profile.id ?? "";
+            const dash = `<span class="hint">—</span>`;
+            $("pfRoles").innerHTML = (profile.roles ?? [])
+                .map((r) => `<span class="pill">${esc(r.name)}</span>`).join("") || dash;
+            // Store menempel di employee-nya party; user non-employee tidak punya store sama sekali.
+            $("pfStores").innerHTML = (profile.party?.employee?.stores ?? [])
+                .map((s) => `<span class="pill${s.is_active ? "" : " off"}">${esc(s.code)} · ${esc(s.full_name)}</span>`)
+                .join("") || dash;
         }
 
         // Lock inputs/buttons that no longer make sense in the current state:
@@ -690,9 +808,8 @@
             const authed = !!token;
             ["apiBase", "rvKey", "rvHost", "rvPort", "rvScheme"].forEach((k) => ($(k).disabled = connected));
             $("cfgLock").textContent = connected ? "🔒 locked while connected · " : "";
-            ["email", "password", "tokenPaste"].forEach((k) => ($(k).disabled = authed));
+            ["email", "password"].forEach((k) => ($(k).disabled = authed));
             $("loginBtn").disabled = authed;
-            $("meBtn").disabled = !authed;
             $("logoutBtn").disabled = !authed;
             $("connectBtn").disabled = !authed || connected;
             $("disconnectBtn").disabled = !connected;
@@ -709,8 +826,8 @@
                 device_info: { device_id: deviceId() },
             });
             if (!res.ok) return;
-            token = json.data.access_token.plain_text;
-            reflectAuth(); saveCfg(); await me();
+            setTokens(json.data);
+            reflectAuth(); saveAuth(); await me();
             await loadList();   // langsung tampilkan notifikasi setelah login
             connect();          // sambungkan Echo → notifikasi baru masuk realtime tanpa reload
         }
@@ -718,9 +835,8 @@
             if (!token) return log("err", "no token — login first");
             const { res, json } = await api("GET", "/api/tenant/auth/me");
             if (!res.ok) return;
-            userId = json.data.id;
-            $("who").textContent = `${json.data.name} · ${json.data.email} · userId ${userId}`;
-            reflectAuth(); saveCfg();
+            profile = json.data; userId = profile.id;
+            reflectAuth(); saveAuth();
         }
 
         // --- realtime (Echo + Reverb) ---
@@ -936,6 +1052,9 @@
                     log("ok", "Push subscribed");
                 }
             } catch (e) {
+                // subscribe.js memanggil fetch sendiri (bypass api()), jadi 401-nya mendarat di sini
+                // sebagai Error yang memuat status — refresh sekali lalu ulangi.
+                if (/failed: 401/.test(e.message) && await refreshTokens()) return togglePush();
                 log("err", esc(e.message));
             }
             refreshPushUi();
@@ -943,9 +1062,7 @@
 
         // --- wire up ---
         $("loginBtn").addEventListener("click", () => withLoading("loginBtn", login).catch(() => { }));
-        $("meBtn").addEventListener("click", () => withLoading("meBtn", me).catch(() => { }));
-        $("logoutBtn").addEventListener("click", () => { token = null; userId = null; localStorage.removeItem(LS); disconnect(); reflectAuth(); refreshPushUi(); $("who").textContent = ""; });
-        $("tokenPaste").addEventListener("change", (e) => { token = e.target.value.trim().replace(/^Bearer\s+/i, "") || null; reflectAuth(); saveCfg(); if (token) { loadList().catch(() => { }); connect().catch(() => { }); } });
+        $("logoutBtn").addEventListener("click", clearAuth);
         $("connectBtn").addEventListener("click", () => withLoading("connectBtn", connect).catch((e) => log("err", esc(e.message))));
         $("disconnectBtn").addEventListener("click", disconnect);
         $("fireBtn").addEventListener("click", () => withLoading("fireBtn", fire).catch(() => { }));
@@ -964,6 +1081,12 @@
             if (e.data?.type !== "notification-click") return;
             const url = actionToUrl(e.data.data?.action);
             log("ev", `◆ push clicked → ${esc(url ?? "(no action)")}`);
+        });
+
+        // Sesi dibagi dengan demo activity-log lewat origin yang sama; event ini hanya menyala di
+        // tab LAIN, jadi login/logout/rotasi di satu tab langsung tercermin di sini.
+        window.addEventListener("storage", (e) => {
+            if (e.key === AUTH_LS) adoptAuth(loadAuth());
         });
 
         loadCfg();
